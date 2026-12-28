@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -31,8 +34,24 @@ jobs:
       - name: Build release APK
         run: flutter build apk --release
 
-      - name: Upload APK artifact
+      - name: Copy APK with friendly name
+        run: cp build/app/outputs/flutter-apk/app-release.apk noor-tarteel-release.apk
+
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: noor-tarteel-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: noor-tarteel-release.apk
+
+      - name: Publish direct-download GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" noor-tarteel-release.apk --clobber
+          else
+            gh release create "$TAG" noor-tarteel-release.apk \
+              --title "نور الترتيل v1.0.0 (Android APK)" \
+              --notes "الإصدار الأول من تطبيق **نور الترتيل** لتحفيظ وتسميع القرآن الكريم بالتجويد للأطفال. اضغط على الملف بالأسفل للتحميل المباشر والتثبيت على هواتف Android."
+          fi
