@@ -17,8 +17,10 @@ class AppController extends ChangeNotifier {
   AppSettings _settings = const AppSettings();
   bool _initialized = false;
 
-  final Map<int, bool> _downloadedSurahs = {};
+  final Map<int, int> _cachedCountsBySurah = {};
+  final Map<int, int> _cachedBytesBySurah = {};
   final Map<int, double> _downloadProgress = {};
+  final Map<int, double> _juzDownloadProgress = {};
   int _cacheBytes = 0;
 
   bool get isInitialized => _initialized;
@@ -28,10 +30,36 @@ class AppController extends ChangeNotifier {
   ReciterInfo get currentReciter => ReciterInfo.byId(_settings.reciterId);
   int get cacheBytes => _cacheBytes;
 
-  bool isSurahDownloaded(int surahNumber) =>
-      _downloadedSurahs[surahNumber] ?? false;
+  bool isSurahDownloaded(int surahNumber) {
+    final surah = repository.surahByNumber(surahNumber);
+    if (surah == null) return false;
+    final count = _cachedCountsBySurah[surahNumber] ?? 0;
+    return count >= surah.numberOfAyahs;
+  }
+
+  int cachedAyahCountForSurah(int surahNumber) =>
+      _cachedCountsBySurah[surahNumber] ?? 0;
+
+  int cachedBytesForSurah(int surahNumber) =>
+      _cachedBytesBySurah[surahNumber] ?? 0;
+
+  bool isJuzDownloaded(int juzNumber) {
+    final surahs = repository.surahsInJuz(juzNumber);
+    if (surahs.isEmpty) return false;
+    return surahs.every((s) => isSurahDownloaded(s.number));
+  }
+
+  int cachedBytesForJuz(int juzNumber) {
+    var total = 0;
+    for (final s in repository.surahsInJuz(juzNumber)) {
+      total += _cachedBytesBySurah[s.number] ?? 0;
+    }
+    return total;
+  }
 
   double? downloadProgressFor(int surahNumber) => _downloadProgress[surahNumber];
+  double? juzDownloadProgressFor(int juzNumber) =>
+      _juzDownloadProgress[juzNumber];
 
   Future<void> init() async {
     if (_initialized) return;
@@ -42,20 +70,25 @@ class AppController extends ChangeNotifier {
     await tts.init();
     _initialized = true;
     notifyListeners();
+    // Load full Muyassar tafseer lazily in background after first frame
+    repository.ensureTafseerLoaded().catchError((_) {});
     await refreshDownloadStatuses();
   }
 
   Future<void> refreshDownloadStatuses() async {
-    for (final s in repository.surahs) {
-      _downloadedSurahs[s.number] =
-          await audio.isSurahDownloaded(currentReciter, s);
-    }
-    _cacheBytes = await audio.totalCacheBytes();
+    final scan = await audio.scanCacheForReciter(currentReciter.id);
+    _cachedCountsBySurah
+      ..clear()
+      ..addAll(scan.countsBySurah);
+    _cachedBytesBySurah
+      ..clear()
+      ..addAll(scan.bytesBySurah);
+    _cacheBytes = scan.totalBytes;
     notifyListeners();
   }
 
   Future<bool> downloadSurah(SurahModel surah) async {
-    _downloadProgress[surah.number] = 0.05;
+    _downloadProgress[surah.number] = 0.02;
     notifyListeners();
 
     final ok = await audio.downloadSurah(
@@ -68,15 +101,52 @@ class AppController extends ChangeNotifier {
     );
 
     _downloadProgress.remove(surah.number);
-    _downloadedSurahs[surah.number] = ok;
-    _cacheBytes = await audio.totalCacheBytes();
-    notifyListeners();
+    await refreshDownloadStatuses();
     return ok;
+  }
+
+  Future<bool> downloadJuz(int juzNumber) async {
+    final ayahs = repository.ayahsInJuz(juzNumber);
+    if (ayahs.isEmpty) return false;
+    _juzDownloadProgress[juzNumber] = 0.01;
+    notifyListeners();
+
+    final ok = await audio.downloadJuz(
+      reciter: currentReciter,
+      juzAyahs: ayahs,
+      onProgress: (p, _, _) {
+        _juzDownloadProgress[juzNumber] = p;
+        notifyListeners();
+      },
+    );
+
+    _juzDownloadProgress.remove(juzNumber);
+    await refreshDownloadStatuses();
+    return ok;
+  }
+
+  void cancelDownload() {
+    audio.cancelDownload();
+    _downloadProgress.clear();
+    _juzDownloadProgress.clear();
+    notifyListeners();
+  }
+
+  Future<void> deleteSurahCache(int surahNumber) async {
+    await audio.deleteSurahCache(currentReciter.id, surahNumber);
+    await refreshDownloadStatuses();
+  }
+
+  Future<void> deleteJuzCache(int juzNumber) async {
+    final ayahs = repository.ayahsInJuz(juzNumber);
+    await audio.deleteJuzCache(currentReciter.id, ayahs);
+    await refreshDownloadStatuses();
   }
 
   Future<void> clearAudioCache() async {
     await audio.clearAllCache();
-    _downloadedSurahs.clear();
+    _cachedCountsBySurah.clear();
+    _cachedBytesBySurah.clear();
     _cacheBytes = 0;
     notifyListeners();
   }
@@ -133,7 +203,7 @@ class AppController extends ChangeNotifier {
         );
 
     final mastered = Set<int>.from(existing.masteredAyahs);
-    var earnedStars = 2; // participation reward
+    var earnedStars = 2;
     if (result.isGreat) {
       mastered.add(ayah.number);
       earnedStars = result.isMastered ? 10 : 6;

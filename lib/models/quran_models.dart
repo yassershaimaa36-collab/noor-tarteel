@@ -63,6 +63,7 @@ class SurahModel {
   final String englishName;
   final String revelationType;
   final int numberOfAyahs;
+  final List<int> juzNumbers;
   final String level;
   final int starsReward;
   final String description;
@@ -77,6 +78,7 @@ class SurahModel {
     required this.englishName,
     required this.revelationType,
     required this.numberOfAyahs,
+    this.juzNumbers = const [1],
     required this.level,
     required this.starsReward,
     required this.description,
@@ -85,21 +87,22 @@ class SurahModel {
     required this.ayahs,
   });
 
-  factory SurahModel.fromJson(Map<String, dynamic> json) {
+  factory SurahModel.fromCompactJson(Map<String, dynamic> json) {
     return SurahModel(
-      number: json['number'] as int,
+      number: json['n'] as int,
       name: json['name'] as String,
-      shortName: json['shortName'] as String,
-      englishName: json['englishName'] as String,
-      revelationType: json['revelationType'] as String,
-      numberOfAyahs: json['numberOfAyahs'] as int,
-      level: json['level'] as String,
-      starsReward: json['starsReward'] as int,
-      description: json['description'] as String,
-      emoji: json['emoji'] as String,
-      showBismillah: json['showBismillah'] as bool,
-      ayahs: (json['ayahs'] as List<dynamic>)
-          .map((e) => AyahModel.fromJson(e as Map<String, dynamic>))
+      shortName: json['sn'] as String,
+      englishName: json['en'] as String,
+      revelationType: json['rt'] as String,
+      numberOfAyahs: json['c'] as int,
+      juzNumbers: (json['jz'] as List<dynamic>).cast<int>(),
+      level: json['lv'] as String,
+      starsReward: json['sr'] as int,
+      description: json['d'] as String,
+      emoji: json['em'] as String,
+      showBismillah: json['bm'] as bool,
+      ayahs: (json['a'] as List<dynamic>)
+          .map((e) => AyahModel.fromCompactJson(e as Map<String, dynamic>))
           .toList(),
     );
   }
@@ -108,6 +111,8 @@ class SurahModel {
 class AyahModel {
   final int number;
   final int globalNumber;
+  final int juz;
+  final int page;
   final String text;
   final String simpleText;
   final List<String> words;
@@ -116,21 +121,89 @@ class AyahModel {
   const AyahModel({
     required this.number,
     required this.globalNumber,
+    this.juz = 1,
+    this.page = 1,
     required this.text,
     required this.simpleText,
     required this.words,
     required this.simpleWords,
   });
 
-  factory AyahModel.fromJson(Map<String, dynamic> json) {
+  factory AyahModel.fromCompactJson(Map<String, dynamic> json) {
+    final text = json['t'] as String;
+    final simple = json['s'] as String;
     return AyahModel(
-      number: json['number'] as int,
-      globalNumber: json['globalNumber'] as int,
-      text: json['text'] as String,
-      simpleText: json['simpleText'] as String,
-      words: (json['words'] as List<dynamic>).cast<String>(),
-      simpleWords: (json['simpleWords'] as List<dynamic>).cast<String>(),
+      number: json['n'] as int,
+      globalNumber: json['g'] as int,
+      juz: (json['j'] as int?) ?? 1,
+      page: (json['p'] as int?) ?? 1,
+      text: text,
+      simpleText: simple,
+      words: text.split(' '),
+      simpleWords: simple.split(' '),
     );
+  }
+}
+
+class AyahRef {
+  final SurahModel surah;
+  final int ayahIndex;
+  final AyahModel ayah;
+
+  const AyahRef({
+    required this.surah,
+    required this.ayahIndex,
+    required this.ayah,
+  });
+}
+
+class JuzInfo {
+  final int number;
+  final String arabicTitle;
+  final String startHint;
+
+  const JuzInfo({
+    required this.number,
+    required this.arabicTitle,
+    required this.startHint,
+  });
+
+  static const List<String> _ordinalNames = [
+    'الأول',
+    'الثاني',
+    'الثالث',
+    'الرابع',
+    'الخامس',
+    'السادس',
+    'السابع',
+    'الثامن',
+    'التاسع',
+    'العاشر',
+    'الحادي عشر',
+    'الثاني عشر',
+    'الثالث عشر',
+    'الرابع عشر',
+    'الخامس عشر',
+    'السادس عشر',
+    'السابع عشر',
+    'الثامن عشر',
+    'التاسع عشر',
+    'العشرون',
+    'الحادي والعشرون',
+    'الثاني والعشرون',
+    'الثالث والعشرون',
+    'الرابع والعشرون',
+    'الخامس والعشرون',
+    'السادس والعشرون',
+    'السابع والعشرون',
+    'الثامن والعشرون',
+    'التاسع والعشرون',
+    'الثلاثون (عمّ)',
+  ];
+
+  static String titleFor(int juzNumber) {
+    if (juzNumber < 1 || juzNumber > 30) return 'الجزء $juzNumber';
+    return 'الجزء ${_ordinalNames[juzNumber - 1]}';
   }
 }
 

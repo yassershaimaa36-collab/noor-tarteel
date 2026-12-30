@@ -31,27 +31,37 @@ jobs:
           flutter analyze
           flutter test
 
+      - name: Read app version
+        id: ver
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+
       - name: Build release APK
         run: flutter build apk --release
 
-      - name: Copy APK with friendly name
-        run: cp build/app/outputs/flutter-apk/app-release.apk noor-tarteel-release.apk
+      - name: Copy APK with versioned name
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk "noor-tarteel-${{ steps.ver.outputs.tag }}-release.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk noor-tarteel-release.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: noor-tarteel-release-apk
-          path: noor-tarteel-release.apk
+          name: noor-tarteel-${{ steps.ver.outputs.tag }}-apk
+          path: noor-tarteel-${{ steps.ver.outputs.tag }}-release.apk
 
       - name: Publish direct-download GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.0.0"
+          TAG="${{ steps.ver.outputs.tag }}"
+          APK="noor-tarteel-${TAG}-release.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" noor-tarteel-release.apk --clobber
+            gh release upload "$TAG" "$APK" --clobber
           else
-            gh release create "$TAG" noor-tarteel-release.apk \
-              --title "نور الترتيل v1.0.0 (Android APK)" \
-              --notes "الإصدار الأول من تطبيق **نور الترتيل** لتحفيظ وتسميع القرآن الكريم بالتجويد للأطفال. اضغط على الملف بالأسفل للتحميل المباشر والتثبيت على هواتف Android."
+            gh release create "$TAG" "$APK" \
+              --title "نور الترتيل ${TAG} (المصحف الكامل — Android APK)" \
+              --notes "إصدار **نور الترتيل ${TAG}** يضيف **المصحف الشريف بالكامل (114 سورة • 30 جزءاً • 6236 آية)** بصيغة مضغوطة (~1.1 ميجابايت فقط!) مع **التفسير الميسّر** كاملاً دون إنترنت، والبحث في السور والآيات، والتحميل التدريجي للصوت لكل سورة أو جزء مع حذف الكاش عند الحاجة."
           fi

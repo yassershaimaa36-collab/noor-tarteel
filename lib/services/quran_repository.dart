@@ -1,25 +1,56 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import '../models/quran_models.dart';
 import 'recitation_aligner.dart';
 
 class QuranRepository {
   List<SurahModel> _surahs = [];
+  Map<int, SurahModel> _surahByNum = {};
+  Map<int, List<AyahRef>> _ayahsByJuz = {};
+  Map<String, String> _normalizedAyahText = {}; // "surah:ayah" -> normalized
   Map<String, WordMeaning> _tafseer = {};
+  Map<String, String>? _muyassar;
   bool _loaded = false;
 
   List<SurahModel> get surahs => _surahs;
   bool get isLoaded => _loaded;
+  int get totalAyahs =>
+      _surahs.fold(0, (sum, s) => sum + s.numberOfAyahs);
+
+  List<int> get allJuzNumbers => List<int>.generate(30, (i) => i + 1);
 
   Future<void> load() async {
     if (_loaded) return;
 
-    final quranStr = await rootBundle.loadString('assets/data/quran_kids.json');
-    final quranMap = json.decode(quranStr) as Map<String, dynamic>;
+    // Load compressed full Quran (114 Surahs, 6236 Ayahs)
+    final gzData = await rootBundle.load('assets/data/quran_full.json.gz');
+    final decodedBytes = gzip.decode(
+      gzData.buffer.asUint8List(gzData.offsetInBytes, gzData.lengthInBytes),
+    );
+    final quranMap =
+        json.decode(utf8.decode(decodedBytes)) as Map<String, dynamic>;
     final list = (quranMap['surahs'] as List<dynamic>)
-        .map((e) => SurahModel.fromJson(e as Map<String, dynamic>))
+        .map((e) => SurahModel.fromCompactJson(e as Map<String, dynamic>))
         .toList();
 
+    final byNum = <int, SurahModel>{};
+    final byJuz = <int, List<AyahRef>>{};
+    final normCache = <String, String>{};
+
+    for (final s in list) {
+      byNum[s.number] = s;
+      for (var i = 0; i < s.ayahs.length; i++) {
+        final a = s.ayahs[i];
+        byJuz.putIfAbsent(a.juz, () => []).add(
+              AyahRef(surah: s, ayahIndex: i, ayah: a),
+            );
+        normCache['${s.number}:${a.number}'] =
+            RecitationAligner.normalizeArabic(a.simpleText);
+      }
+    }
+
+    // Load kid-friendly word glossary
     final tafseerStr =
         await rootBundle.loadString('assets/data/kids_tafseer.json');
     final tafseerMap = json.decode(tafseerStr) as Map<String, dynamic>;
@@ -35,15 +66,94 @@ class QuranRepository {
     });
 
     _surahs = list;
+    _surahByNum = byNum;
+    _ayahsByJuz = byJuz;
+    _normalizedAyahText = normCache;
     _tafseer = dictionary;
     _loaded = true;
   }
 
+  /// Lazily loads the compressed full Arabic Tafseer (Al-Muyassar) for all 6,236 ayahs.
+  Future<void> ensureTafseerLoaded() async {
+    if (_muyassar != null) return;
+    final gzData = await rootBundle.load('assets/data/muyassar_full.json.gz');
+    final decodedBytes = gzip.decode(
+      gzData.buffer.asUint8List(gzData.offsetInBytes, gzData.lengthInBytes),
+    );
+    final map = json.decode(utf8.decode(decodedBytes)) as Map<String, dynamic>;
+    _muyassar = map.map((k, v) => MapEntry(k, v as String));
+  }
+
+  String? tafseerForAyah(int globalNumber) {
+    return _muyassar?[globalNumber.toString()];
+  }
+
   SurahModel? surahByNumber(int number) {
-    for (final s in _surahs) {
-      if (s.number == number) return s;
+    return _surahByNum[number] ?? (_surahs.isNotEmpty ? _surahs.first : null);
+  }
+
+  /// Returns all ayahs belonging to a specific Juz (1..30) in Mushaf order.
+  List<AyahRef> ayahsInJuz(int juzNumber) {
+    return _ayahsByJuz[juzNumber] ?? const [];
+  }
+
+  /// Returns distinct Surahs that appear in a given Juz.
+  List<SurahModel> surahsInJuz(int juzNumber) {
+    final seen = <int>{};
+    final result = <SurahModel>[];
+    for (final ref in ayahsInJuz(juzNumber)) {
+      if (seen.add(ref.surah.number)) {
+        result.add(ref.surah);
+      }
     }
-    return _surahs.isNotEmpty ? _surahs.first : null;
+    return result;
+  }
+
+  /// Returns the starting ayah index inside [surah] for a specific [juzNumber].
+  int firstAyahIndexInJuz(SurahModel surah, int juzNumber) {
+    for (var i = 0; i < surah.ayahs.length; i++) {
+      if (surah.ayahs[i].juz == juzNumber) return i;
+    }
+    return 0;
+  }
+
+  /// Fast Surah search by Arabic name (diacritic-insensitive), number, or English name.
+  List<SurahModel> searchSurahs(String query) {
+    final q = query.trim();
+    if (q.isEmpty) return _surahs;
+    final normQ = RecitationAligner.normalizeArabic(q);
+    final lowerQ = q.toLowerCase();
+    final numQ = int.tryParse(q);
+
+    return _surahs.where((s) {
+      if (numQ != null) return s.number == numQ;
+      if (normQ.isNotEmpty &&
+          (RecitationAligner.normalizeArabic(s.shortName).contains(normQ) ||
+              RecitationAligner.normalizeArabic(s.name).contains(normQ))) {
+        return true;
+      }
+      if (s.englishName.toLowerCase().contains(lowerQ)) return true;
+      return false;
+    }).toList();
+  }
+
+  /// Fast full-Quran Ayah text search across all 6,236 verses.
+  List<AyahRef> searchAyahs(String query, {int limit = 40}) {
+    final normQ = RecitationAligner.normalizeArabic(query);
+    if (normQ.length < 2) return const [];
+
+    final hits = <AyahRef>[];
+    for (final s in _surahs) {
+      for (var i = 0; i < s.ayahs.length; i++) {
+        final a = s.ayahs[i];
+        final normText = _normalizedAyahText['${s.number}:${a.number}'] ?? '';
+        if (normText.contains(normQ)) {
+          hits.add(AyahRef(surah: s, ayahIndex: i, ayah: a));
+          if (hits.length >= limit) return hits;
+        }
+      }
+    }
+    return hits;
   }
 
   WordMeaning? findWordMeaning(String rawWord, String simpleWord) {
@@ -54,8 +164,19 @@ class QuranRepository {
 
     for (final c in candidates) {
       if (_tafseer.containsKey(c)) return _tafseer[c];
-      // Try stripping common Arabic prefixes (و، ف، ب، ل، ك، ال)
-      for (final prefix in ['وال', 'فال', 'بال', 'كال', 'لل', 'ال', 'و', 'ف', 'ب', 'ل', 'ك']) {
+      for (final prefix in [
+        'وال',
+        'فال',
+        'بال',
+        'كال',
+        'لل',
+        'ال',
+        'و',
+        'ف',
+        'ب',
+        'ل',
+        'ك',
+      ]) {
         if (c.startsWith(prefix) && c.length - prefix.length >= 2) {
           final stripped = c.substring(prefix.length);
           if (_tafseer.containsKey(stripped)) return _tafseer[stripped];

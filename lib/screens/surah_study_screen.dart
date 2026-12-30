@@ -29,6 +29,7 @@ class SurahStudyScreen extends StatefulWidget {
 
 class _SurahStudyScreenState extends State<SurahStudyScreen> {
   final DeviceArabicSpeechService _speech = DeviceArabicSpeechService();
+  final ScrollController _ayahStripController = ScrollController();
 
   late int _ayahIndex;
   HideVerseMode _hideMode = HideVerseMode.fullVisible;
@@ -38,7 +39,7 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
   String _liveTranscript = '';
   RecitationCheckResult? _lastResult;
   String _mascotMessage =
-      'اضغط على أي كلمة لمعرفة معناها البسيط، أو ابدأ التسميع بصوتك!';
+      'اضغط على أي كلمة لمعرفة معناها وتفسير الآية، أو ابدأ التسميع بصوتك!';
   MascotMood _mascotMood = MascotMood.happy;
 
   AyahModel get _ayah => widget.surah.ayahs[_ayahIndex];
@@ -48,18 +49,32 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
     super.initState();
     _ayahIndex = widget.initialAyahIndex.clamp(0, widget.surah.ayahs.length - 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<AppController>().recordLastOpened(
-            widget.surah.number,
-            _ayahIndex,
-          );
+      final ctrl = context.read<AppController>();
+      ctrl.recordLastOpened(widget.surah.number, _ayahIndex);
+      ctrl.repository.ensureTafseerLoaded().catchError((_) {});
+      _scrollAyahStripTo(_ayahIndex);
     });
   }
 
   @override
   void dispose() {
     _speech.stopListening();
+    _ayahStripController.dispose();
     context.read<AppController>().audio.stop();
     super.dispose();
+  }
+
+  void _scrollAyahStripTo(int index) {
+    if (!_ayahStripController.hasClients) return;
+    final target = (index * 52.0 - 120).clamp(
+      0.0,
+      _ayahStripController.position.maxScrollExtent,
+    );
+    _ayahStripController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOut,
+    );
   }
 
   void _changeAyah(int newIndex) {
@@ -76,17 +91,64 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
       _mascotMessage = 'رائع! هيا نستمع لهذه الآية ثم نسمّعها معاً.';
       _mascotMood = MascotMood.happy;
     });
+    _scrollAyahStripTo(clamped);
     context.read<AppController>().recordLastOpened(
           widget.surah.number,
           _ayahIndex,
         );
   }
 
+  Future<void> _showJumpToAyahDialog() async {
+    double selected = (_ayahIndex + 1).toDouble();
+    final total = widget.surah.ayahs.length;
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('انتقال سريع — سورة ${widget.surah.shortName}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'الآية ${selected.round()} من $total',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.primaryDark,
+                ),
+              ),
+              Slider(
+                min: 1,
+                max: total.toDouble(),
+                divisions: total > 1 ? total - 1 : 1,
+                value: selected,
+                activeColor: AppColors.primary,
+                onChanged: (v) => setDialogState(() => selected = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _changeAyah(selected.round() - 1);
+              },
+              child: const Text('انتقال'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   bool _isWordHidden(int idx) {
     if (_peekedWordIndices.contains(idx)) return false;
     if (_hideMode == HideVerseMode.fullVisible) return false;
     if (_hideMode == HideVerseMode.allHidden) return true;
-    // partial hidden: hide every other word (odd indexes)
     return idx.isOdd;
   }
 
@@ -202,7 +264,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
 
     if (!mounted) return;
 
-    // Instant voice correction for mistakes + Tajweed reminder
     if (result.mistakes.isNotEmpty &&
         controller.settings.voiceCorrectionEnabled) {
       final firstMistake = result.mistakes.first;
@@ -219,7 +280,8 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
       await showCelebrationDialog(
         context: context,
         title: 'أحسنت يا بطل! 🌟',
-        message: 'تلاوة الآية رقم ${_ayah.number} من سورة ${widget.surah.shortName} كانت متقنة!',
+        message:
+            'تلاوة الآية رقم ${_ayah.number} من سورة ${widget.surah.shortName} كانت متقنة!',
         starsEarned: 10,
         newBadges: newBadges,
       );
@@ -255,7 +317,8 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 tileColor: AppColors.correctBg,
-                leading: const Icon(Icons.check_circle, color: AppColors.correct),
+                leading:
+                    const Icon(Icons.check_circle, color: AppColors.correct),
                 title: const Text('محاكاة تلاوة متقنة 100%'),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -268,13 +331,16 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 tileColor: AppColors.mistakeBg,
-                leading: const Icon(Icons.error_outline, color: AppColors.mistake),
+                leading:
+                    const Icon(Icons.error_outline, color: AppColors.mistake),
                 title: const Text('محاكاة نسيان كلمة (تصحيح أحمر + تجويد)'),
                 onTap: () {
                   Navigator.pop(ctx);
                   final words = List<String>.from(_ayah.simpleWords);
                   if (words.length >= 2) {
                     words.removeAt(words.length - 1);
+                  } else {
+                    words.clear();
                   }
                   _evaluateTranscript(words.join(' '));
                 },
@@ -299,35 +365,57 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
             {};
     final isCurrentMastered = masteredAyahs.contains(_ayah.number);
     final isDownloaded = controller.isSurahDownloaded(widget.surah.number);
+    final dlProgress = controller.downloadProgressFor(widget.surah.number);
 
     return Scaffold(
       appBar: AppBar(
         title: Text('سورة ${widget.surah.shortName}'),
         actions: [
-          IconButton(
-            tooltip: isDownloaded ? 'محمّلة بدون إنترنت' : 'تحميل الصوت',
-            onPressed: isDownloaded
-                ? null
-                : () async {
-                    final ok = await controller.downloadSurah(widget.surah);
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          ok
-                              ? 'تم تحميل صوت السورة للعمل بدون إنترنت ✅'
-                              : 'تعذر التحميل حالياً.',
-                        ),
-                      ),
-                    );
-                  },
-            icon: Icon(
-              isDownloaded
-                  ? Icons.offline_pin_rounded
-                  : Icons.cloud_download_outlined,
-              color: isDownloaded ? AppColors.correct : AppColors.primary,
+          if (widget.surah.ayahs.length > 10)
+            IconButton(
+              tooltip: 'انتقال سريع إلى آية',
+              onPressed: _showJumpToAyahDialog,
+              icon: const Icon(Icons.format_list_numbered_rounded),
             ),
-          ),
+          if (dlProgress != null)
+            IconButton(
+              tooltip: 'إلغاء التحميل',
+              onPressed: controller.cancelDownload,
+              icon: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  value: dlProgress,
+                  strokeWidth: 2.5,
+                  color: AppColors.primary,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: isDownloaded ? 'محمّلة بدون إنترنت' : 'تحميل الصوت',
+              onPressed: isDownloaded
+                  ? null
+                  : () async {
+                      final ok = await controller.downloadSurah(widget.surah);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'تم تحميل صوت السورة للعمل بدون إنترنت ✅'
+                                : 'تعذر التحميل حالياً.',
+                          ),
+                        ),
+                      );
+                    },
+              icon: Icon(
+                isDownloaded
+                    ? Icons.offline_pin_rounded
+                    : Icons.cloud_download_outlined,
+                color: isDownloaded ? AppColors.correct : AppColors.primary,
+              ),
+            ),
           IconButton(
             tooltip: 'تلوين التجويد',
             onPressed: () {
@@ -351,10 +439,11 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
           child: Column(
             children: [
-              // Ayah number pill progress selector
+              // Ayah number pill progress selector (auto-scrolls smoothly)
               SizedBox(
                 height: 44,
                 child: ListView.separated(
+                  controller: _ayahStripController,
                   scrollDirection: Axis.horizontal,
                   itemCount: widget.surah.ayahs.length,
                   separatorBuilder: (_, _) => const SizedBox(width: 8),
@@ -412,7 +501,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
               ),
               const SizedBox(height: 12),
 
-              // Mascot live encouragement & Tajweed feedback
               MascotBanner(
                 message: _mascotMessage,
                 mood: _mascotMood,
@@ -505,16 +593,16 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
-                            'الآية ${_ayah.number} من ${widget.surah.numberOfAyahs}',
+                            'الآية ${_ayah.number}/${widget.surah.numberOfAyahs} • ج${_ayah.juz} • ص${_ayah.page}',
                             style: const TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w700,
                               color: AppColors.primaryDark,
                             ),
                           ),
                         ),
                         const Text(
-                          'اضغط على الكلمة لتفسيرها 💡',
+                          'اضغط على الكلمة للتفسير 💡',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: AppColors.inkMuted,
@@ -524,7 +612,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                     ),
                     const SizedBox(height: 18),
 
-                    // Interactive Words Wrap
                     Wrap(
                       alignment: WrapAlignment.center,
                       spacing: 8,
@@ -548,17 +635,22 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                           showTajweedColors: settings.tajweedColorsEnabled,
                           isHidden: hidden,
                           hasMeaning: hasMeaning,
-                          onTap: () {
+                          onTap: () async {
                             if (hidden) {
                               setState(() => _peekedWordIndices.add(i));
                               return;
                             }
+                            await controller.repository.ensureTafseerLoaded();
+                            if (!context.mounted) return;
                             final meaning = controller.repository
                                 .findWordMeaning(uthWord, simpWord);
+                            final ayahTafseer = controller.repository
+                                .tafseerForAyah(_ayah.globalNumber);
                             showWordMeaningSheet(
                               context: context,
                               displayWord: uthWord,
                               meaning: meaning,
+                              ayahTafseer: ayahTafseer,
                               tajweedRule: rule,
                               onListen: () => controller.tts.speakArabic(
                                 simpWord,
@@ -590,7 +682,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                       ),
                     ],
 
-                    // Tajweed Legend Pills
                     if (settings.tajweedColorsEnabled) ...[
                       const SizedBox(height: 18),
                       Wrap(
@@ -642,7 +733,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                 ),
               ),
 
-              // Mistake correction cards (if any red words)
               if (_lastResult != null && _lastResult!.mistakes.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 Container(
@@ -673,7 +763,7 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      ..._lastResult!.mistakes.map((m) {
+                      ..._lastResult!.mistakes.take(6).map((m) {
                         final tip = TajweedAnalyzer.tipForWord(
                           m.displayWord,
                           m.tajweedRule,
@@ -729,7 +819,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
 
               const SizedBox(height: 16),
 
-              // Smart Recitation Microphone Action Card
               Row(
                 children: [
                   Expanded(
@@ -784,7 +873,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Audio Player, Speed Bar & Repeat Controls Card
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -833,7 +921,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      // Speed control (0.75x, 1.0x, 1.25x)
                       Row(
                         children: [
                           const Text(
@@ -854,7 +941,8 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                                 (settings.playbackSpeed - pair.$1).abs() < 0.01;
                             return Expanded(
                               child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 3),
                                 child: InkWell(
                                   borderRadius: BorderRadius.circular(12),
                                   onTap: () {
@@ -891,7 +979,6 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      // Repeat count bar (1, 2, 3, 5, 10)
                       Row(
                         children: [
                           const Text(
@@ -907,7 +994,8 @@ class _SurahStudyScreenState extends State<SurahStudyScreen> {
                             final active = settings.repeatCount == count;
                             return Expanded(
                               child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 3),
                                 child: InkWell(
                                   borderRadius: BorderRadius.circular(12),
                                   onTap: () => controller.updateSettings(

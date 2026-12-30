@@ -6,7 +6,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/quran_models.dart';
 
 /// Manages verse-by-verse Quran audio playback with speed control,
-/// repeat-N-times memorization loop, and offline MP3 caching.
+/// repeat-N-times memorization loop, and progressive offline MP3 caching
+/// per Surah or per Juz without bloating the base APK.
 class QuranAudioService {
   final AudioPlayer _player = AudioPlayer();
   final Dio _dio = Dio(
@@ -22,6 +23,8 @@ class QuranAudioService {
   int _currentRepeatIteration = 0;
   int _targetRepeats = 1;
   bool _stopRequested = false;
+  bool _cancelDownloadRequested = false;
+  CancelToken? _activeCancelToken;
 
   VoidCallback? onStateChanged;
 
@@ -31,39 +34,113 @@ class QuranAudioService {
   int get currentRepeatIteration => _currentRepeatIteration;
   int get targetRepeats => _targetRepeats;
 
-  Future<Directory> _cacheDirForSurah(String reciterId, int surahNumber) async {
+  void cancelDownload() {
+    _cancelDownloadRequested = true;
+    _activeCancelToken?.cancel('user_cancelled');
+    _activeCancelToken = null;
+  }
+
+  Future<Directory> _reciterRoot(String reciterId) async {
     final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}/quran_audio/$reciterId/$surahNumber');
+    return Directory('${docs.path}/quran_audio/$reciterId');
+  }
+
+  Future<Directory> _cacheDirForSurah(String reciterId, int surahNumber) async {
+    final root = await _reciterRoot(reciterId);
+    final dir = Directory('${root.path}/$surahNumber');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
   }
 
-  Future<File> _localFile(String reciterId, int surahNumber, int ayahNumber) async {
+  Future<File> _localFile(
+    String reciterId,
+    int surahNumber,
+    int ayahNumber,
+  ) async {
     final dir = await _cacheDirForSurah(reciterId, surahNumber);
     final name = ayahNumber.toString().padLeft(3, '0');
     return File('${dir.path}/$name.mp3');
   }
 
-  /// Checks whether all ayahs of a surah are downloaded for offline playback.
-  Future<bool> isSurahDownloaded(ReciterInfo reciter, SurahModel surah) async {
+  /// Fast scan returning cached ayah counts and total bytes per Surah for [reciterId].
+  Future<({Map<int, int> countsBySurah, Map<int, int> bytesBySurah, int totalBytes})>
+      scanCacheForReciter(String reciterId) async {
+    final counts = <int, int>{};
+    final bytes = <int, int>{};
+    var totalAll = 0;
+
     try {
-      final dir = await _cacheDirForSurah(reciter.id, surah.number);
-      for (final ayah in surah.ayahs) {
-        final name = ayah.number.toString().padLeft(3, '0');
-        final f = File('${dir.path}/$name.mp3');
-        if (!await f.exists() || await f.length() < 1024) {
-          return false;
+      final docs = await getApplicationDocumentsDirectory();
+      final audioRoot = Directory('${docs.path}/quran_audio');
+      if (!await audioRoot.exists()) {
+        return (
+          countsBySurah: counts,
+          bytesBySurah: bytes,
+          totalBytes: 0,
+        );
+      }
+
+      // Compute total bytes across all reciters
+      await for (final entity in audioRoot.list(recursive: true)) {
+        if (entity is File) {
+          totalAll += await entity.length();
         }
       }
-      return true;
+
+      // Per-surah details for active reciter
+      final reciterDir = Directory('${audioRoot.path}/$reciterId');
+      if (await reciterDir.exists()) {
+        await for (final sub in reciterDir.list()) {
+          if (sub is Directory) {
+            final surahNum = int.tryParse(sub.uri.pathSegments.lastWhere(
+              (s) => s.isNotEmpty,
+              orElse: () => '',
+            ));
+            if (surahNum == null) continue;
+            var fileCount = 0;
+            var surahBytes = 0;
+            await for (final f in sub.list()) {
+              if (f is File && f.path.endsWith('.mp3')) {
+                final len = await f.length();
+                if (len >= 1024) {
+                  fileCount++;
+                  surahBytes += len;
+                }
+              }
+            }
+            if (fileCount > 0) {
+              counts[surahNum] = fileCount;
+              bytes[surahNum] = surahBytes;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Scan cache error: $e');
+    }
+
+    return (countsBySurah: counts, bytesBySurah: bytes, totalBytes: totalAll);
+  }
+
+  Future<bool> isSurahDownloaded(ReciterInfo reciter, SurahModel surah) async {
+    try {
+      final root = await _reciterRoot(reciter.id);
+      final dir = Directory('${root.path}/${surah.number}');
+      if (!await dir.exists()) return false;
+      var valid = 0;
+      await for (final entity in dir.list()) {
+        if (entity is File && entity.path.endsWith('.mp3')) {
+          if (await entity.length() >= 1024) valid++;
+        }
+      }
+      return valid >= surah.numberOfAyahs;
     } catch (_) {
       return false;
     }
   }
 
-  /// Returns total cached audio size in bytes.
   Future<int> totalCacheBytes() async {
     try {
       final docs = await getApplicationDocumentsDirectory();
@@ -81,6 +158,36 @@ class QuranAudioService {
     }
   }
 
+  Future<void> deleteSurahCache(String reciterId, int surahNumber) async {
+    try {
+      final root = await _reciterRoot(reciterId);
+      final dir = Directory('${root.path}/$surahNumber');
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (e) {
+      debugPrint('Delete surah cache error: $e');
+    }
+  }
+
+  Future<void> deleteJuzCache(
+    String reciterId,
+    List<AyahRef> juzAyahs,
+  ) async {
+    try {
+      final root = await _reciterRoot(reciterId);
+      for (final ref in juzAyahs) {
+        final name = ref.ayah.number.toString().padLeft(3, '0');
+        final f = File('${root.path}/${ref.surah.number}/$name.mp3');
+        if (await f.exists()) {
+          await f.delete();
+        }
+      }
+    } catch (e) {
+      debugPrint('Delete juz cache error: $e');
+    }
+  }
+
   Future<void> clearAllCache() async {
     try {
       final docs = await getApplicationDocumentsDirectory();
@@ -93,20 +200,24 @@ class QuranAudioService {
     }
   }
 
-  /// Downloads every ayah MP3 of a Surah for offline use.
+  /// Downloads every ayah MP3 of a Surah for offline use with cancellation support.
   Future<bool> downloadSurah({
     required ReciterInfo reciter,
     required SurahModel surah,
     void Function(double progress)? onProgress,
   }) async {
+    _cancelDownloadRequested = false;
+    final token = CancelToken();
+    _activeCancelToken = token;
     try {
       final total = surah.ayahs.length;
       for (var i = 0; i < total; i++) {
+        if (_cancelDownloadRequested) return false;
         final ayah = surah.ayahs[i];
         final file = await _localFile(reciter.id, surah.number, ayah.number);
         if (!await file.exists() || await file.length() < 1024) {
           final url = reciter.ayahUrl(surah.number, ayah.number);
-          await _dio.download(url, file.path);
+          await _dio.download(url, file.path, cancelToken: token);
         }
         onProgress?.call((i + 1) / total);
       }
@@ -114,6 +225,44 @@ class QuranAudioService {
     } catch (e) {
       debugPrint('Download surah error: $e');
       return false;
+    } finally {
+      if (identical(_activeCancelToken, token)) {
+        _activeCancelToken = null;
+      }
+    }
+  }
+
+  /// Progressively downloads all ayahs belonging to a specific Juz (1..30).
+  Future<bool> downloadJuz({
+    required ReciterInfo reciter,
+    required List<AyahRef> juzAyahs,
+    void Function(double progress, int completed, int total)? onProgress,
+  }) async {
+    if (juzAyahs.isEmpty) return false;
+    _cancelDownloadRequested = false;
+    final token = CancelToken();
+    _activeCancelToken = token;
+    try {
+      final total = juzAyahs.length;
+      for (var i = 0; i < total; i++) {
+        if (_cancelDownloadRequested) return false;
+        final ref = juzAyahs[i];
+        final file =
+            await _localFile(reciter.id, ref.surah.number, ref.ayah.number);
+        if (!await file.exists() || await file.length() < 1024) {
+          final url = reciter.ayahUrl(ref.surah.number, ref.ayah.number);
+          await _dio.download(url, file.path, cancelToken: token);
+        }
+        onProgress?.call((i + 1) / total, i + 1, total);
+      }
+      return true;
+    } catch (e) {
+      debugPrint('Download juz error: $e');
+      return false;
+    } finally {
+      if (identical(_activeCancelToken, token)) {
+        _activeCancelToken = null;
+      }
     }
   }
 
@@ -165,7 +314,9 @@ class QuranAudioService {
       }
     } catch (e) {
       debugPrint('Audio playback error: $e');
-      onError?.call('تعذر تشغيل الصوت. تحقق من الإنترنت أو حمّل السورة للاستماع بدون إنترنت.');
+      onError?.call(
+        'تعذر تشغيل الصوت. تحقق من الإنترنت أو حمّل السورة/الجزء للاستماع بدون إنترنت.',
+      );
     } finally {
       _playing = false;
       _currentRepeatIteration = 0;
@@ -190,6 +341,7 @@ class QuranAudioService {
   }
 
   void dispose() {
+    cancelDownload();
     _stopRequested = true;
     _player.dispose();
   }

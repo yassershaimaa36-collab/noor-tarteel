@@ -6,18 +6,20 @@ Future<void> showWordMeaningSheet({
   required BuildContext context,
   required String displayWord,
   required WordMeaning? meaning,
+  String? ayahTafseer,
   required TajweedRuleType tajweedRule,
   required VoidCallback onListen,
 }) {
   return showModalBottomSheet(
     context: context,
+    isScrollControlled: true,
     backgroundColor: AppColors.background,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
     ),
     builder: (ctx) {
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -101,7 +103,47 @@ Future<void> showWordMeaningSheet({
                     ],
                   ),
                 ),
-              ] else ...[
+              ],
+              if (ayahTafseer != null && ayahTafseer.isNotEmpty) ...[
+                if (meaning != null) const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(15),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Text('📖', style: TextStyle(fontSize: 17)),
+                          SizedBox(width: 6),
+                          Text(
+                            'التفسير الميسّر للآية:',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.secondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        ayahTafseer,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          height: 1.65,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (meaning == null) ...[
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
