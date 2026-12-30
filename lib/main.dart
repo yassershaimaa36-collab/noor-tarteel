@@ -45,50 +45,68 @@ class _AppBootstrap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initialized = context.select<AppController, bool>(
-      (c) => c.isInitialized,
-    );
+    final controller = context.watch<AppController>();
 
-    if (!initialized) {
+    if (!controller.isInitialized) {
+      final error = controller.initError;
       return Scaffold(
         backgroundColor: AppColors.background,
         body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(28),
-                child: Image.asset(
-                  'assets/images/app_icon_square.png',
-                  width: 112,
-                  height: 112,
-                  errorBuilder: (_, _, _) => const Text(
-                    '🌙',
-                    style: TextStyle(fontSize: 64),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: Image.asset(
+                    'assets/images/app_icon_square.png',
+                    width: 112,
+                    height: 112,
+                    errorBuilder: (_, _, _) => const Text(
+                      '🌙',
+                      style: TextStyle(fontSize: 64),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'نور الترتيل',
-                style: TextStyle(
-                  fontFamily: 'Amiri',
-                  fontSize: 34,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primaryDark,
+                const SizedBox(height: 18),
+                const Text(
+                  'نور الترتيل',
+                  style: TextStyle(
+                    fontFamily: 'Amiri',
+                    fontSize: 34,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primaryDark,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'رحلتك الجميلة مع القرآن والتجويد',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.inkMuted,
+                const SizedBox(height: 6),
+                const Text(
+                  'رحلتك الجميلة مع القرآن والتجويد',
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: AppColors.inkMuted,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 24),
-              const CircularProgressIndicator(color: AppColors.primary),
-            ],
+                const SizedBox(height: 24),
+                if (error != null) ...[
+                  Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      color: AppColors.mistake,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    onPressed: controller.retryInit,
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('إعادة المحاولة'),
+                  ),
+                ] else
+                  const CircularProgressIndicator(color: AppColors.primary),
+              ],
+            ),
           ),
         ),
       );

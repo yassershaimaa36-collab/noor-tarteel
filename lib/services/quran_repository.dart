@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/services.dart';
 import '../models/quran_models.dart';
 import 'recitation_aligner.dart';
@@ -8,7 +7,7 @@ class QuranRepository {
   List<SurahModel> _surahs = [];
   Map<int, SurahModel> _surahByNum = {};
   Map<int, List<AyahRef>> _ayahsByJuz = {};
-  Map<String, String> _normalizedAyahText = {}; // "surah:ayah" -> normalized
+  Map<String, String>? _normalizedAyahText; // built lazily on first search
   Map<String, WordMeaning> _tafseer = {};
   Map<String, String>? _muyassar;
   bool _loaded = false;
@@ -23,20 +22,16 @@ class QuranRepository {
   Future<void> load() async {
     if (_loaded) return;
 
-    // Load compressed full Quran (114 Surahs, 6236 Ayahs)
-    final gzData = await rootBundle.load('assets/data/quran_full.json.gz');
-    final decodedBytes = gzip.decode(
-      gzData.buffer.asUint8List(gzData.offsetInBytes, gzData.lengthInBytes),
-    );
-    final quranMap =
-        json.decode(utf8.decode(decodedBytes)) as Map<String, dynamic>;
+    // Load plain JSON directly (APK ZIP already compresses it ~75%, avoiding
+    // Android aapt2 stripping .gz extensions inside flutter_assets).
+    final quranStr = await rootBundle.loadString('assets/data/quran_full.json');
+    final quranMap = json.decode(quranStr) as Map<String, dynamic>;
     final list = (quranMap['surahs'] as List<dynamic>)
         .map((e) => SurahModel.fromCompactJson(e as Map<String, dynamic>))
         .toList();
 
     final byNum = <int, SurahModel>{};
     final byJuz = <int, List<AyahRef>>{};
-    final normCache = <String, String>{};
 
     for (final s in list) {
       byNum[s.number] = s;
@@ -45,8 +40,6 @@ class QuranRepository {
         byJuz.putIfAbsent(a.juz, () => []).add(
               AyahRef(surah: s, ayahIndex: i, ayah: a),
             );
-        normCache['${s.number}:${a.number}'] =
-            RecitationAligner.normalizeArabic(a.simpleText);
       }
     }
 
@@ -68,20 +61,30 @@ class QuranRepository {
     _surahs = list;
     _surahByNum = byNum;
     _ayahsByJuz = byJuz;
-    _normalizedAyahText = normCache;
     _tafseer = dictionary;
     _loaded = true;
   }
 
-  /// Lazily loads the compressed full Arabic Tafseer (Al-Muyassar) for all 6,236 ayahs.
+  /// Lazily loads the full Arabic Tafseer (Al-Muyassar) for all 6,236 ayahs.
   Future<void> ensureTafseerLoaded() async {
     if (_muyassar != null) return;
-    final gzData = await rootBundle.load('assets/data/muyassar_full.json.gz');
-    final decodedBytes = gzip.decode(
-      gzData.buffer.asUint8List(gzData.offsetInBytes, gzData.lengthInBytes),
-    );
-    final map = json.decode(utf8.decode(decodedBytes)) as Map<String, dynamic>;
+    final raw = await rootBundle.loadString('assets/data/muyassar_full.json');
+    final map = json.decode(raw) as Map<String, dynamic>;
     _muyassar = map.map((k, v) => MapEntry(k, v as String));
+  }
+
+  Map<String, String> _ensureNormalizedIndex() {
+    final existing = _normalizedAyahText;
+    if (existing != null) return existing;
+    final normCache = <String, String>{};
+    for (final s in _surahs) {
+      for (final a in s.ayahs) {
+        normCache['${s.number}:${a.number}'] =
+            RecitationAligner.normalizeArabic(a.simpleText);
+      }
+    }
+    _normalizedAyahText = normCache;
+    return normCache;
   }
 
   String? tafseerForAyah(int globalNumber) {
@@ -142,11 +145,12 @@ class QuranRepository {
     final normQ = RecitationAligner.normalizeArabic(query);
     if (normQ.length < 2) return const [];
 
+    final normIndex = _ensureNormalizedIndex();
     final hits = <AyahRef>[];
     for (final s in _surahs) {
       for (var i = 0; i < s.ayahs.length; i++) {
         final a = s.ayahs[i];
-        final normText = _normalizedAyahText['${s.number}:${a.number}'] ?? '';
+        final normText = normIndex['${s.number}:${a.number}'] ?? '';
         if (normText.contains(normQ)) {
           hits.add(AyahRef(surah: s, ayahIndex: i, ayah: a));
           if (hits.length >= limit) return hits;

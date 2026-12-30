@@ -16,6 +16,7 @@ class AppController extends ChangeNotifier {
   ChildProgress _progress = const ChildProgress();
   AppSettings _settings = const AppSettings();
   bool _initialized = false;
+  String? _initError;
 
   final Map<int, int> _cachedCountsBySurah = {};
   final Map<int, int> _cachedBytesBySurah = {};
@@ -24,6 +25,7 @@ class AppController extends ChangeNotifier {
   int _cacheBytes = 0;
 
   bool get isInitialized => _initialized;
+  String? get initError => _initError;
   ChildProgress get progress => _progress;
   AppSettings get settings => _settings;
   List<SurahModel> get surahs => repository.surahs;
@@ -63,16 +65,47 @@ class AppController extends ChangeNotifier {
 
   Future<void> init() async {
     if (_initialized) return;
+    _initError = null;
     audio.onStateChanged = notifyListeners;
-    await repository.load();
-    _progress = await _store.loadProgress();
-    _settings = await _store.loadSettings();
-    await tts.init();
+
+    try {
+      await repository.load();
+    } catch (e, st) {
+      debugPrint('Repository load failed: $e\n$st');
+      _initError = 'تعذّر تحميل بيانات المصحف: $e';
+      notifyListeners();
+      return;
+    }
+
+    try {
+      _progress = await _store.loadProgress();
+    } catch (e) {
+      debugPrint('Progress load failed: $e');
+    }
+
+    try {
+      _settings = await _store.loadSettings();
+    } catch (e) {
+      debugPrint('Settings load failed: $e');
+    }
+
     _initialized = true;
     notifyListeners();
-    // Load full Muyassar tafseer lazily in background after first frame
+
+    // Never block app launch on TTS engine binding, Tafseer, or disk cache scan.
+    tts
+        .init()
+        .timeout(const Duration(seconds: 5), onTimeout: () {})
+        .catchError((_) {});
     repository.ensureTafseerLoaded().catchError((_) {});
-    await refreshDownloadStatuses();
+    refreshDownloadStatuses().catchError((_) {});
+  }
+
+  Future<void> retryInit() async {
+    _initialized = false;
+    _initError = null;
+    notifyListeners();
+    await init();
   }
 
   Future<void> refreshDownloadStatuses() async {
